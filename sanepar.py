@@ -1,3 +1,4 @@
+import time
 import requests
 
 SITUACOES = {
@@ -7,6 +8,51 @@ SITUACOES = {
     4: "Abastecimento Normalizado"
 }
 
+# Alguns servidores recusam pedidos que não parecem vir de um navegador.
+HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/131.0 Safari/537.36"
+    ),
+    "Accept": "application/json, text/plain, */*",
+    "Referer": "https://www.sanepar.com.br/",
+}
+
+
+class ErroConsulta(Exception):
+    """O servidor não devolveu dados válidos."""
+
+
+def buscar_json(url, params, nome, tentativas=3, espera=20):
+    ultimo_erro = ""
+
+    for tentativa in range(1, tentativas + 1):
+        try:
+            r = requests.get(url, params=params, headers=HEADERS, timeout=30)
+            print(f"[{nome}] tentativa {tentativa}: HTTP {r.status_code}")
+
+            try:
+                dados = r.json()
+            except ValueError:
+                trecho = r.text[:200].replace("\n", " ").strip() or "(resposta vazia)"
+                ultimo_erro = f"HTTP {r.status_code}, resposta não é JSON: {trecho}"
+                print(f"[{nome}] {ultimo_erro}")
+            else:
+                if isinstance(dados, dict) and "error" in dados:
+                    ultimo_erro = f"servidor respondeu com erro: {dados['error']}"
+                    print(f"[{nome}] {ultimo_erro}")
+                else:
+                    return dados
+
+        except requests.RequestException as e:
+            ultimo_erro = f"falha de conexão: {e}"
+            print(f"[{nome}] {ultimo_erro}")
+
+        if tentativa < tentativas:
+            time.sleep(espera)
+
+    raise ErroConsulta(f"{nome}: {ultimo_erro}")
+
 
 def consultar_cep(cep):
 
@@ -14,28 +60,22 @@ def consultar_cep(cep):
     # 1 - Descobrir coordenadas
     # -------------------------
 
-    geo_url = (
+    geo = buscar_json(
         "https://geocode.arcgis.com/arcgis/rest/services/"
-        "World/GeocodeServer/findAddressCandidates"
+        "World/GeocodeServer/findAddressCandidates",
+        {
+            "SingleLine": cep,
+            "countryCode": "BRA",
+            "maxSuggestions": 1,
+            "f": "json"
+        },
+        "Localização do endereço",
     )
-
-    geo_params = {
-        "SingleLine": cep,
-        "countryCode": "BRA",
-        "maxSuggestions": 1,
-        "f": "json"
-    }
-
-    geo = requests.get(
-        geo_url,
-        params=geo_params,
-        timeout=30
-    ).json()
 
     candidatos = geo.get("candidates", [])
 
     if not candidatos:
-        return []
+        raise ErroConsulta("Localização do endereço: endereço/CEP não encontrado")
 
     x = candidatos[0]["location"]["x"]
     y = candidatos[0]["location"]["y"]
@@ -44,46 +84,41 @@ def consultar_cep(cep):
     # 2 - Consultar a Sanepar
     # -------------------------
 
-    query_url = (
+    resposta = buscar_json(
         "https://server.sanepar.com.br/server/rest/services/"
-        "Agua/manobras_site/MapServer/0/query"
+        "Agua/manobras_site/MapServer/0/query",
+        {
+            "f": "json",
+            "returnGeometry": "false",
+            "outFields": "*",
+            "geometryType": "esriGeometryPoint",
+            "spatialRel": "esriSpatialRelIntersects",
+            "inSR": 4326,
+            "geometry": f'{{"x":{x},"y":{y}}}'
+        },
+        "Mapa da Sanepar",
     )
-
-    params = {
-        "f": "json",
-        "returnGeometry": "false",
-        "outFields": "*",
-        "geometryType": "esriGeometryPoint",
-        "spatialRel": "esriSpatialRelIntersects",
-        "inSR": 4326,
-        "geometry": f'{{"x":{x},"y":{y}}}'
-    }
-
-    resposta = requests.get(
-        query_url,
-        params=params,
-        timeout=30
-    ).json()
 
     resultado = []
 
     for item in resposta.get("features", []):
 
-        dados = item["attributes"]
+        dados = item.get("attributes", {})
 
         resultado.append({
-            "protocolo": dados["man_protocolo"],
-            "inicio": dados["man_previsao_inicio"],
-            "fim": dados["man_previsao_fim"],
-            "normalizacao": dados["man_normalizacao_previsao"],
+            "protocolo": dados.get("man_protocolo"),
+            "inicio": dados.get("man_previsao_inicio"),
+            "fim": dados.get("man_previsao_fim"),
+            "normalizacao": dados.get("man_normalizacao_previsao"),
             "situacao": SITUACOES.get(
-                dados["man_situacao"],
-                str(dados["man_situacao"])
+                dados.get("man_situacao"),
+                str(dados.get("man_situacao"))
             ),
-            "motivo": dados["man_motivo"]
+            "motivo": dados.get("man_motivo")
         })
 
     return resultado
+
 
 def montar_mensagem(registros):
 
