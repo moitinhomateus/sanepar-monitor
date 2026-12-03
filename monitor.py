@@ -2,7 +2,7 @@ from dotenv import load_dotenv
 import os
 import json
 import requests
-from sanepar import consultar_cep, montar_mensagem
+from sanepar import consultar_cep, montar_mensagem, ErroConsulta
 load_dotenv()
 
 
@@ -60,9 +60,17 @@ if __name__ == "__main__":
 
     log("Consultando Sanepar")
 
-    registros = consultar_cep(CEP)
-
-    mensagem = montar_mensagem(registros)
+    try:
+        registros = consultar_cep(CEP)
+        mensagem = montar_mensagem(registros)
+    except ErroConsulta as e:
+        log(f"Falha na consulta: {e}")
+        # Mensagem fixa: só avisa uma vez enquanto o problema continuar.
+        mensagem = (
+            "⚠️ Não consegui consultar o mapa da Sanepar agora. "
+            "Vou tentar de novo no próximo horário e te aviso quando voltar.\n"
+            "Enquanto isso, dá para ver no app Minha Sanepar."
+        )
 
     if mensagem.strip() != carregar_status().strip():
         telegram(mensagem)
